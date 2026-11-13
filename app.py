@@ -1,5 +1,6 @@
 import streamlit as st
 import pandas as pd
+import altair as alt
 from urllib.error import HTTPError
 from urllib.parse import quote
 
@@ -21,6 +22,12 @@ SHEET_ID = "1si78r9HgpgbFTUNbeaxZI9lZBozciHYyTl99U5QpOrs"
 # Aba a ler: nome (ex.: "Leituras") ou gid numérico (ex.: "123456789").
 WORKSHEET = "Leituras"
 
+# Aba do CLP 2 / chiller (gravada pelo Apps Script):
+# timestamp, clp2_online, b1rodando, b1falha, b2rodando, b2falha, Capacidadetotal, TempEntrada, TempSaida
+WORKSHEET_CHILLER = "Bombas"
+UNID_CAP = "%"                        # unidade da Capacidade Total
+AGUA_MIN, AGUA_MAX = -10.0, 100.0     # temperatura de água fora desta faixa => falha de leitura (ERR)
+
 TZ = "America/Sao_Paulo"
 STALE_MIN = 5
 
@@ -39,6 +46,14 @@ SENSORES = [
 ]
 COL_INI = 2                  # C
 COL_FIM = COL_INI + len(SENSORES)
+
+# Gráfico histórico (cores = paleta categórica validada p/ fundo escuro; a cor segue o SENSOR, nunca a posição)
+CORES_SENSORES = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181",
+                  "#008300", "#9085e9", "#e66767", "#3987e5", "#d95926"]
+# 8 matizes + traço (Flag 1 e Flag 2 repetem azul/laranja, tracejadas) => codificação composta, sem inventar matiz
+TRACOS_SENSORES = [[1, 0]] * 8 + [[7, 4]] * 2
+JANELAS = {"1 h": 1, "6 h": 6, "24 h": 24}
+JANELA_PADRAO = "6 h"
 
 # Escala do gauge e limites de alarme
 G_MIN, G_MAX = 10.0, 40.0
@@ -200,6 +215,38 @@ hr { border-color: #2a3142 !important; margin: 10px 0 !important; }
     letter-spacing: 2px;
 }
 
+/* ── ABAS ───────────────────────────────────────── */
+.stTabs [data-baseweb="tab-list"] { gap: 6px; }
+.stTabs [data-baseweb="tab"] {
+    color: #6c7a89 !important; font-family: 'JetBrains Mono', monospace !important;
+    font-size: 0.78rem !important; font-weight: 700 !important;
+    letter-spacing: 2px !important; text-transform: uppercase !important;
+}
+.stTabs [aria-selected="true"] { color: #00d4ff !important; }
+.stTabs [data-baseweb="tab-highlight"] { background-color: #00d4ff !important; }
+.stTabs [data-baseweb="tab-border"] { background-color: #2a3142 !important; }
+
+/* ── SELETOR DE JANELA ──────────────────────────── */
+[data-testid="stRadio"] label, [data-testid="stRadio"] label p, [data-testid="stRadio"] label div {
+    color: #e0e6ed !important; font-family: 'JetBrains Mono', monospace !important;
+    font-size: 0.74rem !important; letter-spacing: 1px !important; text-transform: uppercase !important;
+}
+
+/* ── KPI (chiller) ──────────────────────────────── */
+.kpi-val {
+    font-family: 'JetBrains Mono', monospace; font-size: 2.6rem; font-weight: 700;
+    color: #e0e6ed; line-height: 1.3; padding: 6px 0 10px 0; font-variant-numeric: tabular-nums;
+}
+.kpi-unit { font-size: 0.95rem; font-weight: 400; color: #6c7a89; }
+.bomba-card.nd .kpi-val     { color: #6c7a89; }
+.bomba-card.falha .kpi-val  { color: #ffaa00; }
+
+/* ── BADGES DE BOMBA ────────────────────────────── */
+.badge-rodando  { background: rgba(6,255,165,0.15);   color: #06ffa5; border: 1px solid #06ffa5; }
+.badge-parada   { background: rgba(108,122,137,0.12); color: #6c7a89; border: 1px solid #3a4256; }
+.badge-bfalha   { background: rgba(255,56,96,0.15);   color: #ff3860; border: 1px solid #ff3860; }
+.badge-semfalha { background: rgba(6,255,165,0.10);   color: #06ffa5; border: 1px solid rgba(6,255,165,0.3); }
+
 /* ── STATUS GERAL ───────────────────────────────── */
 .status-online  { color: #06ffa5; font-weight: 700; }
 .status-offline { color: #ff3860; font-weight: 700; }
@@ -248,9 +295,9 @@ if not st.session_state.logged_in:
 # =========================================================
 # LEITURA (CSV público via gviz — não depende de credenciais)
 # =========================================================
-def url_planilha() -> str:
+def url_planilha(aba=None) -> str:
     base = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/gviz/tq?tqx=out:csv"
-    ws = str(WORKSHEET).strip()
+    ws = str(WORKSHEET if aba is None else aba).strip()
     return f"{base}&gid={ws}" if ws.isdigit() else f"{base}&sheet={quote(ws)}"
 
 
@@ -370,6 +417,246 @@ def card_temp(nome: str, valor) -> str:
 
 
 # =========================================================
+# CHILLER (CLP 2)
+# =========================================================
+TAGS_CHILLER = ["b1rodando", "b1falha", "b2rodando", "b2falha",
+                "Capacidadetotal", "TempEntrada", "TempSaida"]
+
+
+def achar_col(df: pd.DataFrame, nome: str):
+    return next((c for c in df.columns if c.lower() == nome.lower()), None)
+
+
+def fmt_num(v) -> str:
+    if v is None:
+        return "--"
+    return f"{int(v)}" if float(v).is_integer() else f"{v:.1f}"
+
+
+def card_kpi(titulo: str, valor, unidade: str = "", agua: bool = False) -> str:
+    if valor is None:
+        txt, cls = "--", " nd"
+    elif agua and not (AGUA_MIN <= valor <= AGUA_MAX):
+        txt, cls = "ERR", " falha"
+    else:
+        txt, cls = (f"{valor:.1f}" if agua else fmt_num(valor)), ""
+    un = f'<span class="kpi-unit"> {unidade}</span>' if unidade and txt not in ("--", "ERR") else ""
+    return (
+        f'<div class="bomba-card{cls}">'
+        f'<div class="bomba-title">▸ {titulo}</div>'
+        f'<div class="kpi-val">{txt}{un}</div>'
+        '</div>'
+    )
+
+
+def badge_rodando(v) -> str:
+    if v is None:
+        return '<span class="badge badge-nd">-- N/D</span>'
+    if v >= 0.5:
+        return '<span class="badge badge-rodando">● Rodando</span>'
+    return '<span class="badge badge-parada">○ Parada</span>'
+
+
+def badge_bfalha(v) -> str:
+    if v is None:
+        return '<span class="badge badge-nd">-- N/D</span>'
+    if v >= 0.5:
+        return '<span class="badge badge-bfalha">⚠ Falha</span>'
+    return '<span class="badge badge-semfalha">✓ Sem falha</span>'
+
+
+def card_bomba(nome: str, rodando, falha) -> str:
+    if falha is not None and falha >= 0.5:
+        cls = " alarme"
+    elif rodando is None and falha is None:
+        cls = " nd"
+    else:
+        cls = ""
+    return (
+        f'<div class="bomba-card{cls}">'
+        f'<div class="bomba-title">▸ {nome}</div>'
+        f'<div class="bomba-row"><span class="bomba-label">Status</span>{badge_rodando(rodando)}</div>'
+        f'<div class="bomba-row"><span class="bomba-label">Falha</span>{badge_bfalha(falha)}</div>'
+        '</div>'
+    )
+
+
+def painel_chiller():
+    try:
+        df_raw = ler_planilha(url_planilha(WORKSHEET_CHILLER))
+    except pd.errors.EmptyDataError:
+        st.warning(f"A aba '{WORKSHEET_CHILLER}' está vazia (sem cabeçalho nem linhas).")
+        return
+    except HTTPError as e:
+        st.error(f"O Google respondeu HTTP {e.code} ao ler a aba '{WORKSHEET_CHILLER}'. "
+                 "Confira o nome da aba e o compartilhamento (qualquer pessoa com o link: leitor).")
+        return
+    except Exception as e:
+        st.error(f"Não foi possível ler a aba '{WORKSHEET_CHILLER}' ({type(e).__name__}: {e}).")
+        return
+
+    if df_raw is None or len(df_raw) == 0:
+        st.warning(f"A aba '{WORKSHEET_CHILLER}' ainda não tem leituras.")
+        return
+
+    df = pd.DataFrame(df_raw)
+    df.columns = df.columns.astype(str).str.strip()
+
+    cols = {t: achar_col(df, t) for t in TAGS_CHILLER}
+    faltam = [t for t, c in cols.items() if c is None]
+    if faltam:
+        st.warning(f"A aba '{WORKSHEET_CHILLER}' não tem as colunas: {', '.join(faltam)}.")
+        return
+
+    df["_DataHora"] = montar_datahora(df)
+    df_valid = df.dropna(subset=["_DataHora"]).sort_values("_DataHora")
+    if df_valid.empty:
+        st.error("Sem registros válidos na aba do chiller (coluna de data/hora não reconhecida).")
+        return
+
+    ultima_linha = df_valid.iloc[-1]
+    ultima       = ultima_linha["_DataHora"]
+    agora        = pd.Timestamp.now(tz=TZ).tz_localize(None)
+    idade_min    = (agora - ultima).total_seconds() / 60.0
+
+    v = {t: para_float(ultima_linha[c]) for t, c in cols.items()}
+    col_on = achar_col(df, "clp2_online")
+    clp_on = para_float(ultima_linha[col_on]) if col_on else None
+
+    if idade_min <= STALE_MIN:
+        if clp_on == 0:
+            status_cls, status_label, emoji_st = "status-offline", "CLP 2 OFFLINE", "🔴"
+        else:
+            status_cls, status_label, emoji_st = "status-online",  "ONLINE",  "🟢"
+    elif idade_min <= STALE_MIN * 3:
+        status_cls, status_label, emoji_st = "status-stale",   "STALE",   "🟡"
+    else:
+        status_cls, status_label, emoji_st = "status-offline", "OFFLINE", "🔴"
+
+    # ── HEADER ───────────────────────────────────────────
+    col_titulo, col_status = st.columns([3, 1])
+    with col_titulo:
+        st.markdown("### ◉ Chiller")
+        st.caption("SCADA · UNIDADE RIO SUL")
+    with col_status:
+        st.markdown(f'<span class="{status_cls}">{emoji_st} {status_label}</span>', unsafe_allow_html=True)
+        st.caption(f"Última leitura: {ultima.strftime('%d/%m/%Y %H:%M:%S')}")
+        st.caption(f"Idade: {idade_min:.1f} min")
+    st.divider()
+
+    # ── CHILLER ──────────────────────────────────────────
+    st.markdown('<div class="grupo-header">CHILLER</div>', unsafe_allow_html=True)
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.markdown(card_kpi("Capacidade Total", v["Capacidadetotal"], UNID_CAP), unsafe_allow_html=True)
+    with c2:
+        st.markdown(card_kpi("Temp. Água de Entrada", v["TempEntrada"], "°C", agua=True), unsafe_allow_html=True)
+    with c3:
+        st.markdown(card_kpi("Temp. Água de Saída", v["TempSaida"], "°C", agua=True), unsafe_allow_html=True)
+
+    st.divider()
+
+    # ── BOMBAS ───────────────────────────────────────────
+    st.markdown('<div class="grupo-header">BOMBAS</div>', unsafe_allow_html=True)
+    b1, b2, _ = st.columns(3)
+    with b1:
+        st.markdown(card_bomba("Bomba 1", v["b1rodando"], v["b1falha"]), unsafe_allow_html=True)
+    with b2:
+        st.markdown(card_bomba("Bomba 2", v["b2rodando"], v["b2falha"]), unsafe_allow_html=True)
+
+    # ── FOOTER ───────────────────────────────────────────
+    st.divider()
+    f1, f2, f3, f4, f5 = st.columns(5)
+    f1.caption("SYS: SCADA-CHILLER-01")
+    f2.caption("MODE: AUTO · 30s")
+    f3.caption(f"LEITURAS CARREGADAS: {len(df_valid)}")
+    f4.caption("REFRESH: 30s")
+    f5.caption(f"SERVER: {agora.strftime('%d/%m/%Y %H:%M:%S')}")
+
+
+# =========================================================
+# GRÁFICO GERAL DAS TEMPERATURAS
+# =========================================================
+def serie_temperaturas(df_valid: pd.DataFrame, agora: pd.Timestamp, horas: int) -> pd.DataFrame:
+    """Formato largo: Hora + uma coluna por sensor. Leitura inválida (falha de sensor / sem dado) vira vazio."""
+    d = df_valid[df_valid["_DataHora"] >= agora - pd.Timedelta(hours=horas)]
+    wide = pd.DataFrame({"Hora": d["_DataHora"].to_numpy()})
+    for i, nome in enumerate(SENSORES):
+        s = pd.to_numeric(
+            d.iloc[:, COL_INI + i].astype(str).str.strip().str.replace(",", ".", regex=False),
+            errors="coerce")
+        wide[nome] = s.where((s >= V_MIN_VALIDO) & (s <= V_MAX_VALIDO)).to_numpy()
+    return wide
+
+
+def grafico_geral(wide: pd.DataFrame, horas: int):
+    long = wide.melt("Hora", var_name="Sensor", value_name="Temp")
+    presentes = [n for n in SENSORES if wide[n].notna().any()]
+
+    eixo_x = alt.Axis(format="%H:%M" if horas <= 24 else "%d/%m %H:%M", grid=False, title=None,
+                      labelColor="#6c7a89", domainColor="#2a3142", tickColor="#2a3142")
+    eixo_y = alt.Axis(title="°C", grid=True, gridColor="#2a3142", gridWidth=1,
+                      labelColor="#6c7a89", titleColor="#6c7a89", domain=False, ticks=False)
+    legenda = alt.Legend(title=None, values=presentes, orient="bottom", symbolType="stroke",
+                         symbolStrokeWidth=3, labelColor="#e0e6ed", labelFontSize=11, columns=5)
+
+    cor = alt.Color("Sensor:N", scale=alt.Scale(domain=SENSORES, range=CORES_SENSORES), legend=legenda)
+    traco = alt.StrokeDash("Sensor:N", scale=alt.Scale(domain=SENSORES, range=TRACOS_SENSORES), legend=legenda)
+    x = alt.X("Hora:T", axis=eixo_x)
+    y = alt.Y("Temp:Q", axis=eixo_y, scale=alt.Scale(zero=False, nice=True))
+
+    isolar = alt.selection_point(fields=["Sensor"], bind="legend")
+    linhas = (
+        alt.Chart(long).mark_line(strokeWidth=2)
+        .encode(x=x, y=y, color=cor, strokeDash=traco,
+                opacity=alt.condition(isolar, alt.value(1), alt.value(0.2)))
+        .add_params(isolar)
+    )
+
+    foco = alt.selection_point(fields=["Hora", "Sensor"], nearest=True, on="pointerover",
+                               empty=False, clear="pointerout")
+    pontos = (
+        alt.Chart(long).transform_filter("isValid(datum.Temp)")
+        .mark_point(filled=True, size=90, stroke="#0f1419", strokeWidth=2)
+        .encode(x=x, y=y, color=alt.Color("Sensor:N", scale=alt.Scale(domain=SENSORES, range=CORES_SENSORES), legend=None),
+                opacity=alt.condition(foco, alt.value(1), alt.value(0)),
+                tooltip=[alt.Tooltip("Sensor:N", title="Sensor"),
+                         alt.Tooltip("Hora:T", title="Hora", format="%d/%m %H:%M"),
+                         alt.Tooltip("Temp:Q", title="°C", format=".1f")])
+        .add_params(foco)
+    )
+
+    return (
+        alt.layer(linhas, pontos)
+        .properties(height=340)
+        .configure(background="rgba(0,0,0,0)")
+        .configure_view(stroke=None)
+        .configure_legend(padding=6)
+    )
+
+
+def secao_grafico(df_valid: pd.DataFrame, agora: pd.Timestamp):
+    st.markdown('<div class="grupo-header">HISTÓRICO · TODAS AS TEMPERATURAS</div>', unsafe_allow_html=True)
+    escolha = st.radio("Janela", list(JANELAS), index=list(JANELAS).index(JANELA_PADRAO),
+                       horizontal=True, label_visibility="collapsed", key="janela_temp")
+    horas = JANELAS[escolha]
+    wide = serie_temperaturas(df_valid, agora, horas)
+
+    if not any(wide[n].notna().any() for n in SENSORES):
+        st.info(f"Sem leituras válidas nas últimas {escolha}.")
+        return
+
+    st.altair_chart(grafico_geral(wide, horas), use_container_width=True, theme=None)
+    st.caption("Clique na legenda para isolar um sensor · passe o mouse sobre a linha para ver o valor · "
+               f"leituras fora de {V_MIN_VALIDO:.0f}–{V_MAX_VALIDO:.0f} °C (falha de sensor) não são plotadas")
+
+    with st.expander("Ver tabela (últimas 60 leituras do período)"):
+        tab = wide.sort_values("Hora", ascending=False).head(60).copy()
+        tab["Hora"] = tab["Hora"].dt.strftime("%d/%m/%Y %H:%M:%S")
+        st.dataframe(tab.set_index("Hora").round(1), use_container_width=True, height=300)
+
+
+# =========================================================
 # LOGOUT BAR
 # =========================================================
 col_logo, _, col_voltnadi, col_sair = st.columns([2, 7, 1, 1])
@@ -385,7 +672,6 @@ with col_sair:
 # =========================================================
 # PAINEL
 # =========================================================
-@st.fragment(run_every="30s")
 def painel_temperaturas():
     try:
         df_raw = ler_planilha(url_planilha())
@@ -479,6 +765,10 @@ def painel_temperaturas():
             with cols[j]:
                 st.markdown(card_temp(SENSORES[i], valores[i]), unsafe_allow_html=True)
 
+    # ── GRÁFICO GERAL ────────────────────────────────────
+    st.divider()
+    secao_grafico(df_valid, agora)
+
     # ── FOOTER ───────────────────────────────────────────
     st.divider()
     c1, c2, c3, c4, c5 = st.columns(5)
@@ -489,4 +779,13 @@ def painel_temperaturas():
     c5.caption(f"SERVER: {agora.strftime('%d/%m/%Y %H:%M:%S')}")
 
 
-painel_temperaturas()
+@st.fragment(run_every="30s")
+def painel():
+    tab_temp, tab_chiller = st.tabs(["◉ Temperaturas", "◉ Chiller"])
+    with tab_temp:
+        painel_temperaturas()
+    with tab_chiller:
+        painel_chiller()
+
+
+painel()
