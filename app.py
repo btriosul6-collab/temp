@@ -32,27 +32,44 @@ AGUA_MIN, AGUA_MAX = -10.0, 100.0     # temperatura de água fora desta faixa =>
 TZ = "America/Sao_Paulo"
 STALE_MIN = 5
 
-# Colunas C..L (posição 2..11, base 0) -> nome exibido
+# Sensor -> posição física na planilha (coluna C..L = T01..T10; offset 0..9 a partir de C).
+# A planilha/Node-RED NÃO mudam: só a ordem de exibição (dashboard e gráfico) é definida em SENSORES.
+POS_PLANILHA = {
+    "Hall":               0,   # C
+    "Sala Mind":          1,   # D
+    "Indor Cycle":        2,   # E
+    "Sala 2":             3,   # F
+    "Musculação 1":       4,   # G
+    "Musculação 2":       5,   # H
+    "Retorno Musculação": 6,   # I
+    "Sala 1":             7,   # J
+    "Running":            8,   # K (antes Flag 1)
+    "Lutas":              9,   # L (antes Flag 2)
+}
+# Ordem de exibição (2 linhas x 5)
 SENSORES = [
-    "Sala Hall",             # C
-    "Sala Mind",             # D
-    "Indor Cycle",           # E
-    "Sala 2",                # F
-    "Musculação 1",          # G
-    "Musculação 2",          # H
-    "Retorno Musculação",    # I
-    "Sala 1",                # J
-    "Flag 1",                # K
-    "Flag 2",                # L
+    "Hall", "Sala Mind", "Indor Cycle", "Sala 2", "Sala 1",
+    "Musculação 1", "Musculação 2", "Retorno Musculação", "Running", "Lutas",
 ]
 COL_INI = 2                  # C
 COL_FIM = COL_INI + len(SENSORES)
 
-# Gráfico histórico (cores = paleta categórica validada p/ fundo escuro; a cor segue o SENSOR, nunca a posição)
-CORES_SENSORES = ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181",
-                  "#008300", "#9085e9", "#e66767", "#3987e5", "#d95926"]
-# 8 matizes + traço (Flag 1 e Flag 2 repetem azul/laranja, tracejadas) => codificação composta, sem inventar matiz
-TRACOS_SENSORES = [[1, 0]] * 8 + [[7, 4]] * 2
+# Gráfico histórico (paleta categórica validada p/ fundo escuro). A cor segue o SENSOR (não a posição na tela):
+# 8 matizes + traço (Running e Lutas repetem azul/laranja, tracejadas) => codificação composta, sem inventar matiz
+_ESTILO = {
+    "Hall":               ("#3987e5", [1, 0]),
+    "Sala Mind":          ("#d95926", [1, 0]),
+    "Indor Cycle":        ("#199e70", [1, 0]),
+    "Sala 2":             ("#c98500", [1, 0]),
+    "Musculação 1":       ("#d55181", [1, 0]),
+    "Musculação 2":       ("#008300", [1, 0]),
+    "Retorno Musculação": ("#9085e9", [1, 0]),
+    "Sala 1":             ("#e66767", [1, 0]),
+    "Running":            ("#3987e5", [7, 4]),
+    "Lutas":              ("#d95926", [7, 4]),
+}
+CORES_SENSORES  = [_ESTILO[n][0] for n in SENSORES]
+TRACOS_SENSORES = [_ESTILO[n][1] for n in SENSORES]
 JANELAS = {"1 h": 1, "6 h": 6, "24 h": 24}
 JANELA_PADRAO = "6 h"
 
@@ -634,9 +651,9 @@ def serie_temperaturas(df_valid: pd.DataFrame, agora: pd.Timestamp, horas: int) 
     """Formato largo: Hora + uma coluna por sensor. Leitura inválida (falha de sensor / sem dado) vira vazio."""
     d = df_valid[df_valid["_DataHora"] >= agora - pd.Timedelta(hours=horas)]
     wide = pd.DataFrame({"Hora": d["_DataHora"].to_numpy()})
-    for i, nome in enumerate(SENSORES):
+    for nome in SENSORES:
         s = pd.to_numeric(
-            d.iloc[:, COL_INI + i].astype(str).str.strip().str.replace(",", ".", regex=False),
+            d.iloc[:, COL_INI + POS_PLANILHA[nome]].astype(str).str.strip().str.replace(",", ".", regex=False),
             errors="coerce")
         wide[nome] = s.where((s >= V_MIN_VALIDO) & (s <= V_MAX_VALIDO)).to_numpy()
     return wide
@@ -761,7 +778,7 @@ def painel_temperaturas():
     agora        = pd.Timestamp.now(tz=TZ).tz_localize(None)
     idade_min    = (agora - ultima).total_seconds() / 60.0
 
-    valores = [para_float(ultima_linha.iloc[COL_INI + i]) for i in range(len(SENSORES))]
+    valores = [para_float(ultima_linha.iloc[COL_INI + POS_PLANILHA[n]]) for n in SENSORES]
     validos = [v for v in valores if v is not None and not invalido(v)]
 
     # coluna clp_online (B): 1 = CLP respondendo, 0 = CLP fora
