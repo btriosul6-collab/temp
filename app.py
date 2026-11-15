@@ -37,7 +37,7 @@ STALE_MIN = 5
 POS_PLANILHA = {
     "Hall":               0,   # C
     "Sala Mind":          1,   # D
-    "Indor Cycle":        2,   # E
+    "Indoor Cycle":       2,   # E
     "Sala 2":             3,   # F
     "Musculação 1":       4,   # G
     "Musculação 2":       5,   # H
@@ -48,7 +48,7 @@ POS_PLANILHA = {
 }
 # Ordem de exibição (2 linhas x 5)
 SENSORES = [
-    "Hall", "Sala Mind", "Indor Cycle", "Sala 2", "Sala 1",
+    "Hall", "Sala Mind", "Indoor Cycle", "Sala 1", "Sala 2",
     "Musculação 1", "Musculação 2", "Retorno Musculação", "Running", "Lutas",
 ]
 COL_INI = 2                  # C
@@ -59,7 +59,7 @@ COL_FIM = COL_INI + len(SENSORES)
 _ESTILO = {
     "Hall":               ("#3987e5", [1, 0]),
     "Sala Mind":          ("#d95926", [1, 0]),
-    "Indor Cycle":        ("#199e70", [1, 0]),
+    "Indoor Cycle":       ("#199e70", [1, 0]),
     "Sala 2":             ("#c98500", [1, 0]),
     "Musculação 1":       ("#d55181", [1, 0]),
     "Musculação 2":       ("#008300", [1, 0]),
@@ -466,7 +466,7 @@ ESTADOS_CHILLER = {
     "em operação":            ("est-ok",      "●"),
     "pronto para partir":     ("est-pronto",  "◉"),
     "parado":                 ("est-neutro",  "○"),
-    "parando":                ("est-atencao", "◐"),
+    "partindo":               ("est-atencao", "◐"),
     "delay de partida":       ("est-atencao", "◐"),
     "em teste":               ("est-atencao", "◐"),
     "teste rápido":           ("est-atencao", "◐"),
