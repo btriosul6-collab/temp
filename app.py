@@ -1,4 +1,5 @@
 import streamlit as st
+import html
 import pandas as pd
 import altair as alt
 from urllib.error import HTTPError
@@ -247,6 +248,24 @@ hr { border-color: #2a3142 !important; margin: 10px 0 !important; }
 .badge-bfalha   { background: rgba(255,56,96,0.15);   color: #ff3860; border: 1px solid #ff3860; }
 .badge-semfalha { background: rgba(6,255,165,0.10);   color: #06ffa5; border: 1px solid rgba(6,255,165,0.3); }
 
+/* ── ESTADO DO CHILLER ──────────────────────────── */
+.bomba-card.estado       { min-height: 118px; }
+.bomba-card.est-ok       { border-top-color: #06ffa5; }
+.bomba-card.est-pronto   { border-top-color: #00d4ff; }
+.bomba-card.est-neutro   { border-top-color: #6c7a89; }
+.bomba-card.est-atencao  { border-top-color: #ffaa00; }
+.bomba-card.est-falha    { border-top-color: #ff3860; }
+.estado-val {
+    font-family: 'JetBrains Mono', monospace; font-size: 1.2rem; font-weight: 700;
+    line-height: 1.35; padding: 14px 0 12px 0; color: #e0e6ed;
+}
+.est-ok .estado-val      { color: #06ffa5; }
+.est-pronto .estado-val  { color: #00d4ff; }
+.est-neutro .estado-val  { color: #c3c9d1; }
+.est-atencao .estado-val { color: #ffaa00; }
+.est-falha .estado-val   { color: #ff3860; }
+.bomba-card.nd .estado-val { color: #6c7a89; }
+
 /* ── STATUS GERAL ───────────────────────────────── */
 .status-online  { color: #06ffa5; font-weight: 700; }
 .status-offline { color: #ff3860; font-weight: 700; }
@@ -423,6 +442,22 @@ TAGS_CHILLER = ["b1rodando", "b1falha", "b2rodando", "b2falha",
                 "Capacidadetotal", "TempEntrada", "TempSaida"]
 
 
+# EstadoChiller: texto gravado pelo Node-RED (DB6,INT8) -> (classe de cor do card, ícone)
+# Cor nunca vai sozinha: o ícone e o texto do estado sempre aparecem.
+COL_ESTADO = "EstadoChiller"          # coluna opcional da aba Bombas
+ESTADOS_CHILLER = {
+    "em operação":            ("est-ok",      "●"),
+    "pronto para partir":     ("est-pronto",  "◉"),
+    "parado":                 ("est-neutro",  "○"),
+    "parando":                ("est-atencao", "◐"),
+    "delay de partida":       ("est-atencao", "◐"),
+    "em teste":               ("est-atencao", "◐"),
+    "teste rápido":           ("est-atencao", "◐"),
+    "operando em sobrecarga": ("est-atencao", "⚠"),
+    "falha":                  ("est-falha",   "⚠"),
+}
+
+
 def achar_col(df: pd.DataFrame, nome: str):
     return next((c for c in df.columns if c.lower() == nome.lower()), None)
 
@@ -481,6 +516,20 @@ def card_bomba(nome: str, rodando, falha) -> str:
     )
 
 
+def card_estado(texto) -> str:
+    t = None
+    if texto is not None and not (isinstance(texto, float) and pd.isna(texto)):
+        t = str(texto).strip() or None
+    if t is None or t.lower() in ("nan", "none"):
+        return ('<div class="bomba-card estado nd">'
+                '<div class="bomba-title">▸ Estado do Chiller</div>'
+                '<div class="estado-val">-- N/D</div></div>')
+    cls, icone = ESTADOS_CHILLER.get(t.lower(), ("est-atencao", "⚠"))   # 'Desconhecido (n)' ou texto novo => atenção
+    return (f'<div class="bomba-card estado {cls}">'
+            '<div class="bomba-title">▸ Estado do Chiller</div>'
+            f'<div class="estado-val">{icone} {html.escape(t)}</div></div>')
+
+
 def painel_chiller():
     try:
         df_raw = ler_planilha(url_planilha(WORKSHEET_CHILLER))
@@ -522,6 +571,8 @@ def painel_chiller():
     v = {t: para_float(ultima_linha[c]) for t, c in cols.items()}
     col_on = achar_col(df, "clp2_online")
     clp_on = para_float(ultima_linha[col_on]) if col_on else None
+    col_estado = achar_col(df, COL_ESTADO)
+    estado_chiller = ultima_linha[col_estado] if col_estado else None
 
     if idade_min <= STALE_MIN:
         if clp_on == 0:
@@ -557,12 +608,14 @@ def painel_chiller():
     st.divider()
 
     # ── BOMBAS ───────────────────────────────────────────
-    st.markdown('<div class="grupo-header">BOMBAS</div>', unsafe_allow_html=True)
-    b1, b2, _ = st.columns(3)
+    st.markdown('<div class="grupo-header">BOMBAS E ESTADO</div>', unsafe_allow_html=True)
+    b1, b2, b3 = st.columns(3)
     with b1:
         st.markdown(card_bomba("Bomba 1", v["b1rodando"], v["b1falha"]), unsafe_allow_html=True)
     with b2:
         st.markdown(card_bomba("Bomba 2", v["b2rodando"], v["b2falha"]), unsafe_allow_html=True)
+    with b3:
+        st.markdown(card_estado(estado_chiller), unsafe_allow_html=True)
 
     # ── FOOTER ───────────────────────────────────────────
     st.divider()
