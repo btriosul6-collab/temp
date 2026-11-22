@@ -24,7 +24,8 @@ SHEET_ID = "1si78r9HgpgbFTUNbeaxZI9lZBozciHYyTl99U5QpOrs"
 WORKSHEET = "Leituras"
 
 # Aba do CLP 2 / chiller (gravada pelo Apps Script):
-# timestamp, clp2_online, b1rodando, b1falha, b2rodando, b2falha, Capacidadetotal, TempEntrada, TempSaida
+# timestamp, clp2_online, b1rodando, b1falha, b2rodando, b2falha, Capacidadetotal, TempEntrada, TempSaida,
+# EstadoChiller, CorrenteTotalChiller (as duas últimas são opcionais: aparecem quando o Node-RED passa a enviá-las)
 WORKSHEET_CHILLER = "Bombas"
 UNID_CAP = "%"                        # unidade da Capacidade Total
 AGUA_MIN, AGUA_MAX = -10.0, 100.0     # temperatura de água fora desta faixa => falha de leitura (ERR)
@@ -462,6 +463,8 @@ TAGS_CHILLER = ["b1rodando", "b1falha", "b2rodando", "b2falha",
 # EstadoChiller: texto gravado pelo Node-RED (DB6,INT8) -> (classe de cor do card, ícone)
 # Cor nunca vai sozinha: o ícone e o texto do estado sempre aparecem.
 COL_ESTADO = "EstadoChiller"          # coluna opcional da aba Bombas
+COL_CORRENTE = "CorrenteTotalChiller" # coluna opcional da aba Bombas (INT, em A)
+UNID_CORRENTE = "A"
 ESTADOS_CHILLER = {
     "em operação":            ("est-ok",      "●"),
     "pronto para partir":     ("est-pronto",  "◉"),
@@ -590,6 +593,8 @@ def painel_chiller():
     clp_on = para_float(ultima_linha[col_on]) if col_on else None
     col_estado = achar_col(df, COL_ESTADO)
     estado_chiller = ultima_linha[col_estado] if col_estado else None
+    col_corr = achar_col(df, COL_CORRENTE)
+    corrente_total = para_float(ultima_linha[col_corr]) if col_corr else None
 
     if idade_min <= STALE_MIN:
         if clp_on == 0:
@@ -614,13 +619,15 @@ def painel_chiller():
 
     # ── CHILLER ──────────────────────────────────────────
     st.markdown('<div class="grupo-header">CHILLER</div>', unsafe_allow_html=True)
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3, c4 = st.columns(4)
     with c1:
         st.markdown(card_kpi("Capacidade Total", v["Capacidadetotal"], UNID_CAP), unsafe_allow_html=True)
     with c2:
         st.markdown(card_kpi("Temp. Água de Entrada", v["TempEntrada"], "°C", agua=True), unsafe_allow_html=True)
     with c3:
         st.markdown(card_kpi("Temp. Água de Saída", v["TempSaida"], "°C", agua=True), unsafe_allow_html=True)
+    with c4:
+        st.markdown(card_kpi("Corrente Total", corrente_total, UNID_CORRENTE), unsafe_allow_html=True)
 
     st.divider()
 
