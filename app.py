@@ -286,6 +286,25 @@ hr { border-color: #2a3142 !important; margin: 10px 0 !important; }
 .est-falha .estado-val   { color: #ff3860; }
 .bomba-card.nd .estado-val { color: #6c7a89; }
 
+/* ── TOOLTIP DOS GRÁFICOS (caixa que aparece ao passar o mouse) ── */
+#vg-tooltip-element,
+#vg-tooltip-element table,
+#vg-tooltip-element td,
+#vg-tooltip-element td.key,
+#vg-tooltip-element td.value,
+#vg-tooltip-element h2 { font-weight: 700 !important; }
+/* tamanho 2x do padrão (fonte 12px -> 24px; caixa 176x60 -> ~352x120) */
+#vg-tooltip-element {
+    font-size: 24px !important;
+    padding: 12px 24px !important;
+    max-width: 640px !important;
+    border-radius: 6px !important;
+}
+#vg-tooltip-element td, #vg-tooltip-element td.key, #vg-tooltip-element td.value {
+    font-size: 24px !important;
+    padding: 4px 8px 4px 2px !important;
+}
+
 /* ── STATUS GERAL ───────────────────────────────── */
 .status-online  { color: #06ffa5; font-weight: 700; }
 .status-offline { color: #ff3860; font-weight: 700; }
