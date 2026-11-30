@@ -28,6 +28,8 @@ WORKSHEET = "Leituras"
 # EstadoChiller, CorrenteTotalChiller (as duas últimas são opcionais: aparecem quando o Node-RED passa a enviá-las)
 WORKSHEET_CHILLER = "Bombas"
 UNID_CAP = "%"                        # unidade da Capacidade Total
+CAP_MIN, CAP_MAX = 0.0, 100.0         # capacidade fora desta faixa não é plotada (leitura inválida)
+COR_CAP = "#00d4ff"                   # série única: cor de destaque do painel
 AGUA_MIN, AGUA_MAX = -10.0, 100.0     # temperatura de água fora desta faixa => falha de leitura (ERR)
 
 TZ = "America/Sao_Paulo"
@@ -550,6 +552,67 @@ def card_estado(texto) -> str:
             f'<div class="estado-val">{icone} {html.escape(t)}</div></div>')
 
 
+def serie_capacidade(df_valid: pd.DataFrame, col: str, agora: pd.Timestamp, horas: int) -> pd.DataFrame:
+    """Hora + Cap (%). Vazio / fora de 0-100 vira NaN; 'seg' numera os trechos contínuos (CLP 2 offline = quebra na linha)."""
+    d = df_valid[df_valid["_DataHora"] >= agora - pd.Timedelta(hours=horas)]
+    s = pd.to_numeric(d[col].astype(str).str.strip().str.replace(",", ".", regex=False), errors="coerce")
+    s = s.where((s >= CAP_MIN) & (s <= CAP_MAX))
+    out = pd.DataFrame({"Hora": d["_DataHora"].to_numpy(), "Cap": s.to_numpy()})
+    out["seg"] = out["Cap"].isna().cumsum()
+    return out
+
+
+def grafico_capacidade(data: pd.DataFrame, horas: int):
+    v = data.dropna(subset=["Cap"])
+    eixo_x = alt.Axis(format="%H:%M" if horas <= 24 else "%d/%m %H:%M", grid=False, title=None,
+                      labelColor="#6c7a89", domainColor="#2a3142", tickColor="#2a3142")
+    eixo_y = alt.Axis(title=UNID_CAP, grid=True, gridColor="#2a3142", gridWidth=1, tickCount=5,
+                      labelColor="#6c7a89", titleColor="#6c7a89", domain=False, ticks=False)
+    x = alt.X("Hora:T", axis=eixo_x)
+    y = alt.Y("Cap:Q", axis=eixo_y, scale=alt.Scale(domain=[CAP_MIN, CAP_MAX]))
+
+    linha = alt.Chart(v).mark_line(color=COR_CAP, strokeWidth=2).encode(x=x, y=y, detail="seg:N")
+
+    foco = alt.selection_point(fields=["Hora"], nearest=True, on="pointerover", empty=False, clear="pointerout")
+    pontos = (
+        alt.Chart(v)
+        .mark_point(filled=True, size=90, color=COR_CAP, stroke="#0f1419", strokeWidth=2)
+        .encode(x=x, y=y,
+                opacity=alt.condition(foco, alt.value(1), alt.value(0)),
+                tooltip=[alt.Tooltip("Hora:T", title="Hora", format="%d/%m %H:%M"),
+                         alt.Tooltip("Cap:Q", title=f"Capacidade ({UNID_CAP})", format=".1f")])
+        .add_params(foco)
+    )
+    return (
+        alt.layer(linha, pontos)
+        .properties(height=300)
+        .configure(background="rgba(0,0,0,0)")
+        .configure_view(stroke=None)
+    )
+
+
+def secao_capacidade(df_valid: pd.DataFrame, col: str, agora: pd.Timestamp):
+    st.markdown('<div class="grupo-header">HISTÓRICO · CAPACIDADE TOTAL</div>', unsafe_allow_html=True)
+    escolha = st.radio("Janela", list(JANELAS), index=list(JANELAS).index(JANELA_PADRAO),
+                       horizontal=True, label_visibility="collapsed", key="janela_cap")
+    horas = JANELAS[escolha]
+    data = serie_capacidade(df_valid, col, agora, horas)
+
+    if data["Cap"].notna().sum() == 0:
+        st.info(f"Sem leituras válidas de capacidade nas últimas {escolha}.")
+        return
+
+    st.altair_chart(grafico_capacidade(data, horas), use_container_width=True, theme=None)
+    st.caption("Passe o mouse sobre a linha para ver o valor · trechos sem linha = CLP 2 offline ou leitura inválida "
+               f"(fora de {CAP_MIN:.0f}–{CAP_MAX:.0f} {UNID_CAP})")
+
+    with st.expander("Ver tabela (últimas 60 leituras do período)"):
+        tab = data.drop(columns="seg").sort_values("Hora", ascending=False).head(60).copy()
+        tab["Hora"] = tab["Hora"].dt.strftime("%d/%m/%Y %H:%M:%S")
+        tab = tab.rename(columns={"Cap": f"Capacidade ({UNID_CAP})"})
+        st.dataframe(tab.set_index("Hora").round(1), use_container_width=True, height=300)
+
+
 def painel_chiller():
     try:
         df_raw = ler_planilha(url_planilha(WORKSHEET_CHILLER))
@@ -640,6 +703,10 @@ def painel_chiller():
         st.markdown(card_bomba("Bomba 2", v["b2rodando"], v["b2falha"]), unsafe_allow_html=True)
     with b3:
         st.markdown(card_estado(estado_chiller), unsafe_allow_html=True)
+
+    # ── GRÁFICO DE CAPACIDADE ────────────────────────────
+    st.divider()
+    secao_capacidade(df_valid, cols["Capacidadetotal"], agora)
 
     # ── FOOTER ───────────────────────────────────────────
     st.divider()
